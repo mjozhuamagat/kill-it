@@ -1,0 +1,831 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Kill It!</title>
+<style>
+  html, body {
+    margin: 0;
+    height: 100%;
+    background: #05030a;
+    overflow: hidden;
+  }
+  body {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    font-family: sans-serif;
+    color: #f3eefc;
+  }
+  canvas {
+    display: block;
+    cursor: none; /* we draw our own crosshair */
+    touch-action: none; /* tapping the game never scrolls or zooms the page */
+    /* fill the window but keep the 960x600 shape, leaving room for the text below */
+    width: min(100vw, (100vh - 84px) * 1.6);
+    height: auto;
+  }
+  /* Spooky bar under the game */
+  .footer {
+    width: min(100vw, (100vh - 84px) * 1.6);
+    padding: 8px 12px 9px;
+    text-align: center;
+    background: linear-gradient(90deg, #1a0b2e, #3a1650 50%, #1a0b2e);
+    border-top: 2px solid #ff8c1a;
+    box-shadow: 0 -4px 18px rgba(255, 140, 26, 0.35);
+    box-sizing: border-box;
+  }
+  .controls {
+    margin: 0 0 3px;
+    font-family: "Trebuchet MS", "Segoe UI", sans-serif;
+    font-size: 17px;
+    font-weight: bold;
+    letter-spacing: 0.5px;
+    color: #ffe9c7;
+    text-shadow: 0 0 6px rgba(255, 140, 26, 0.8), 2px 2px 0 #000;
+  }
+  .controls .hl {
+    color: #ff8c1a;
+  }
+  .controls .warn {
+    color: #ff5252;
+    text-shadow: 0 0 8px rgba(255, 60, 60, 0.9), 2px 2px 0 #000;
+  }
+  .credits {
+    margin: 0;
+    font-family: Georgia, serif;
+    font-style: italic;
+    font-size: 13px;
+    letter-spacing: 1px;
+    color: #c9a8ff;
+    text-shadow: 0 0 6px rgba(170, 90, 255, 0.8);
+  }
+  /* Small tip for phones held upright (does not block the game) */
+  #rotate-tip {
+    display: none;
+    margin: 10px 12px 0;
+    font-size: 14px;
+    color: #ffd25a;
+    text-align: center;
+  }
+  @media (orientation: portrait) and (max-width: 700px) {
+    #rotate-tip { display: block; }
+  }
+</style>
+</head>
+<body>
+<canvas id="game" width="960" height="600"></canvas>
+<div class="footer">
+  <p class="controls">🎃 Move the mouse to <span class="hl">aim</span>, click to <span class="hl">shoot</span>. <span class="warn">Don't hit the trick-or-treaters!</span> 👻</p>
+  <p class="credits">~ Made by jozhuamagat, with help from AI ~</p>
+</div>
+
+<p id="rotate-tip">📱 Tip: turn your phone sideways for a bigger view.</p>
+
+<script>
+// ===== Setup =====
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+const W = canvas.width;
+const H = canvas.height;
+
+// Mouse position in game coordinates
+const mouse = { x: W / 2, y: H / 2, inside: false };
+
+// Lists of things on screen
+let targets = [];   // ghosts, monsters, trick-or-treaters
+let effects = [];   // bursts shown when a target is hit
+
+// ===== Game state =====
+const ROUND_TIME = 60;    // seconds in one round
+let state = "start";      // "start", "play" or "end"
+let score = 0;
+let timeLeft = ROUND_TIME;
+const POINTS = { ghost: 1, monster: 3, kid: -5 };
+
+// Buttons on the start and end screens (drawn on the canvas)
+const startButton = { x: W / 2 - 90, y: 448, w: 180, h: 60, label: "Start" };
+const againButton = { x: W / 2 - 110, y: 360, w: 220, h: 60, label: "Play again" };
+
+function resetGame() {
+  score = 0;
+  timeLeft = ROUND_TIME;
+  targets = [];
+  effects = [];
+  spawnTimer = 0.5;
+  state = "play";
+}
+
+// How far we are toward sunrise: 0 = night, 1 = dawn
+function dawn() {
+  return 1 - timeLeft / ROUND_TIME;
+}
+
+// Blend two colors like "#0b0620" and "#f6a96b" (amount 0 to 1)
+function mix(c1, c2, amount) {
+  const a = parseInt(c1.slice(1), 16), b = parseInt(c2.slice(1), 16);
+  const r = Math.round(((a >> 16) & 255) + (((b >> 16) & 255) - ((a >> 16) & 255)) * amount);
+  const g = Math.round(((a >> 8) & 255) + (((b >> 8) & 255) - ((a >> 8) & 255)) * amount);
+  const bl = Math.round((a & 255) + ((b & 255) - (a & 255)) * amount);
+  return `rgb(${r},${g},${bl})`;
+}
+
+// ===== Sound (Web Audio, no sound files) =====
+let audio = null;
+// Browsers only allow sound after a click, so we create it on the first click
+function startAudio() {
+  if (!audio) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    audio = new AC();
+  }
+  if (audio.state === "suspended") audio.resume();
+}
+
+// Play one short beep: wave type, start pitch, end pitch, length, volume, delay
+function tone(type, from, to, length, volume, delay = 0) {
+  if (!audio) return;
+  const t0 = audio.currentTime + delay;
+  const osc = audio.createOscillator();
+  const gain = audio.createGain();
+  osc.type = type;
+  osc.frequency.setValueAtTime(from, t0);
+  osc.frequency.exponentialRampToValueAtTime(to, t0 + length);
+  gain.gain.setValueAtTime(volume, t0);
+  gain.gain.exponentialRampToValueAtTime(0.001, t0 + length);
+  osc.connect(gain);
+  gain.connect(audio.destination);
+  osc.start(t0);
+  osc.stop(t0 + length + 0.02);
+}
+
+function soundShoot() {
+  tone("square", 900, 120, 0.12, 0.12);
+}
+
+function soundHit(type) {
+  if (type === "kid") {
+    // sad "uh-oh" going down
+    tone("triangle", 440, 330, 0.18, 0.25);
+    tone("triangle", 330, 200, 0.25, 0.25, 0.18);
+  } else {
+    // happy "pop", higher for monsters
+    const base = type === "monster" ? 660 : 520;
+    tone("sine", base, base * 2, 0.15, 0.3);
+    tone("sine", base * 1.5, base * 3, 0.12, 0.2, 0.06);
+  }
+}
+
+function soundGameOver() {
+  // a little rising sunrise tune
+  [523, 659, 784, 1047].forEach((f, i) => tone("triangle", f, f, 0.3, 0.25, i * 0.15));
+}
+
+// ===== Hit feedback: screen flash and shake =====
+let flash = { time: 0, color: "255,255,255" }; // time counts down from 0.15
+let shake = 0;                                  // how hard the screen shakes right now
+
+function hitFeedback(type) {
+  if (type === "kid") {
+    flash = { time: 0.15, color: "255,60,60" }; // red flash for a mistake
+    shake = 14;
+  } else {
+    flash = { time: 0.15, color: "255,255,255" };
+    shake = type === "monster" ? 9 : 6;
+  }
+}
+
+// Random number helpers
+function rand(min, max) { return min + Math.random() * (max - min); }
+function pick(list) { return list[Math.floor(Math.random() * list.length)]; }
+
+// Stars are placed once so they don't jump around
+const stars = [];
+for (let i = 0; i < 90; i++) {
+  stars.push({ x: rand(0, W), y: rand(0, 330), r: rand(0.5, 1.8), t: rand(0, 6) });
+}
+
+// ===== Scene layout =====
+const house = { x: 360, y: 250, w: 240, h: 230 };
+const groundY = 480;
+
+// Fixed spots where targets can pop up
+const spots = [
+  // house windows
+  { x: 410, y: 335, kind: "window" },
+  { x: 550, y: 335, kind: "window" },
+  { x: 480, y: 228, kind: "window" }, // attic
+  // gravestones
+  { x: 110, y: 470, kind: "grave" },
+  { x: 220, y: 485, kind: "grave" },
+  { x: 750, y: 475, kind: "grave" },
+  // bushes
+  { x: 300, y: 505, kind: "bush" },
+  { x: 660, y: 510, kind: "bush" },
+  { x: 870, y: 515, kind: "bush" },
+];
+
+// ===== Drawing the night scene =====
+function drawSky(time) {
+  const d = dawn();
+  // night colors slowly blend into sunrise colors
+  const g = ctx.createLinearGradient(0, 0, 0, groundY);
+  g.addColorStop(0, mix("#0b0620", "#5b8fd6", d));
+  g.addColorStop(0.6, mix("#1d1240", "#f2a8b8", d));
+  g.addColorStop(1, mix("#3a1f4f", "#ffc36b", d));
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+
+  // the sun peeks up over the hills near the end
+  if (d > 0.6) {
+    const sunY = groundY + 40 - (d - 0.6) / 0.4 * 110;
+    const sg = ctx.createRadialGradient(160, sunY, 10, 160, sunY, 140);
+    sg.addColorStop(0, "rgba(255,220,120,0.9)");
+    sg.addColorStop(1, "rgba(255,220,120,0)");
+    ctx.fillStyle = sg;
+    ctx.fillRect(0, sunY - 140, 320, 280);
+    ctx.fillStyle = "#ffd25a";
+    ctx.beginPath();
+    ctx.arc(160, sunY, 42, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // twinkling stars (they fade out as dawn comes)
+  for (const s of stars) {
+    ctx.globalAlpha = (0.5 + 0.5 * Math.sin(time * 2 + s.t)) * Math.max(0, 1 - d * 1.5);
+    ctx.fillStyle = "#fff";
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+
+  // moon with glow (fades a little at dawn)
+  ctx.globalAlpha = 1 - d * 0.6;
+  const glow = ctx.createRadialGradient(800, 100, 20, 800, 100, 130);
+  glow.addColorStop(0, "rgba(255,240,190,0.45)");
+  glow.addColorStop(1, "rgba(255,240,190,0)");
+  ctx.fillStyle = glow;
+  ctx.fillRect(650, 0, 300, 250);
+  ctx.fillStyle = "#fff4c8";
+  ctx.beginPath();
+  ctx.arc(800, 100, 48, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = "rgba(200,185,140,0.5)";
+  ctx.beginPath(); ctx.arc(785, 88, 9, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(815, 115, 6, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(808, 82, 4, 0, Math.PI * 2); ctx.fill();
+  ctx.globalAlpha = 1;
+}
+
+function drawGround() {
+  // distant hills
+  const d = dawn();
+  ctx.fillStyle = mix("#1a1030", "#6a4a6e", d);
+  ctx.beginPath();
+  ctx.moveTo(0, groundY);
+  ctx.quadraticCurveTo(160, 400, 340, groundY - 20);
+  ctx.quadraticCurveTo(620, 380, 960, groundY - 30);
+  ctx.lineTo(W, groundY);
+  ctx.closePath();
+  ctx.fill();
+
+  // grass
+  ctx.fillStyle = mix("#14210f", "#3f6b2c", d);
+  ctx.fillRect(0, groundY, W, H - groundY);
+  ctx.fillStyle = mix("#1c2e15", "#4f7d37", d);
+  ctx.fillRect(0, groundY, W, 8);
+}
+
+function drawHouse() {
+  const { x, y, w, h } = house;
+  // body
+  ctx.fillStyle = "#2b1d33";
+  ctx.fillRect(x, y, w, h);
+  // roof
+  ctx.fillStyle = "#170e1f";
+  ctx.beginPath();
+  ctx.moveTo(x - 25, y);
+  ctx.lineTo(x + w / 2, y - 110);
+  ctx.lineTo(x + w + 25, y);
+  ctx.closePath();
+  ctx.fill();
+  // chimney
+  ctx.fillRect(x + w - 60, y - 95, 26, 60);
+
+  // windows (glowing)
+  for (const s of spots) {
+    if (s.kind !== "window") continue;
+    const ww = s.y < y ? 40 : 56;
+    const wh = s.y < y ? 36 : 60;
+    const wx = s.x - ww / 2, wy = s.y - wh / 2 + 6;
+    ctx.fillStyle = "rgba(255,190,80,0.25)";
+    ctx.fillRect(wx - 6, wy - 6, ww + 12, wh + 12);
+    ctx.fillStyle = "#ffc457";
+    ctx.fillRect(wx, wy, ww, wh);
+    ctx.strokeStyle = "#170e1f";
+    ctx.lineWidth = 4;
+    ctx.strokeRect(wx, wy, ww, wh);
+    ctx.beginPath();
+    ctx.moveTo(wx + ww / 2, wy); ctx.lineTo(wx + ww / 2, wy + wh);
+    ctx.moveTo(wx, wy + wh / 2); ctx.lineTo(wx + ww, wy + wh / 2);
+    ctx.stroke();
+  }
+
+  // door
+  ctx.fillStyle = "#4a2a1c";
+  ctx.fillRect(x + w / 2 - 24, y + h - 80, 48, 80);
+  ctx.fillStyle = "#ffc457";
+  ctx.beginPath();
+  ctx.arc(x + w / 2 + 14, y + h - 40, 3, 0, Math.PI * 2);
+  ctx.fill();
+
+  // jack-o'-lantern on the step
+  drawPumpkin(x + w / 2 + 55, y + h - 4);
+}
+
+function drawPumpkin(px, py) {
+  ctx.fillStyle = "#e8711a";
+  ctx.beginPath();
+  ctx.ellipse(px, py - 14, 18, 14, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = "#3d5a1e";
+  ctx.fillRect(px - 2, py - 32, 4, 6);
+  ctx.fillStyle = "#ffe066";
+  ctx.beginPath();
+  ctx.moveTo(px - 9, py - 19); ctx.lineTo(px - 4, py - 19); ctx.lineTo(px - 6.5, py - 14); ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(px + 4, py - 19); ctx.lineTo(px + 9, py - 19); ctx.lineTo(px + 6.5, py - 14); ctx.fill();
+  ctx.fillRect(px - 8, py - 10, 16, 3);
+}
+
+// Gravestones and bushes are drawn AFTER targets,
+// so pop-up targets look like they peek out from behind them.
+function drawGrave(s) {
+  ctx.fillStyle = "#6b6878";
+  ctx.beginPath();
+  ctx.moveTo(s.x - 24, s.y + 30);
+  ctx.lineTo(s.x - 24, s.y - 5);
+  ctx.arc(s.x, s.y - 5, 24, Math.PI, 0);
+  ctx.lineTo(s.x + 24, s.y + 30);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = "#4b4858";
+  ctx.font = "bold 12px sans-serif";
+  ctx.textAlign = "center";
+  ctx.fillText("RIP", s.x, s.y + 6);
+}
+
+function drawBush(s) {
+  ctx.fillStyle = "#1f3a1a";
+  for (const [dx, dy, r] of [[-28, 8, 22], [0, 0, 28], [28, 8, 22], [-12, 14, 20], [14, 14, 20]]) {
+    ctx.beginPath();
+    ctx.arc(s.x + dx, s.y + dy, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function drawForeground() {
+  for (const s of spots) {
+    if (s.kind === "grave") drawGrave(s);
+    if (s.kind === "bush") drawBush(s);
+  }
+}
+
+// ===== Drawing the characters =====
+// Each one is drawn centered on (0,0); we move/scale the canvas first.
+function drawGhost(t) {
+  const wob = Math.sin(t * 6) * 3;
+  ctx.fillStyle = "rgba(240,240,255,0.92)";
+  ctx.beginPath();
+  ctx.arc(0, -8, 24, Math.PI, 0);
+  ctx.lineTo(24, 22);
+  for (let i = 0; i < 4; i++) {
+    const x1 = 24 - i * 12 - 6, x2 = 24 - (i + 1) * 12;
+    ctx.quadraticCurveTo(x1, 30 + (i % 2 ? wob : -wob), x2, 22);
+  }
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = "#1a1030";
+  ctx.beginPath(); ctx.ellipse(-8, -10, 4, 6, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(8, -10, 4, 6, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(0, 4, 5, 6, 0, 0, Math.PI * 2); ctx.fill();
+}
+
+function drawMonster(t) {
+  // green round body with horns, one big eye, teeth
+  ctx.fillStyle = "#6a1b9a";
+  ctx.beginPath(); ctx.moveTo(-18, -18); ctx.lineTo(-26, -38); ctx.lineTo(-8, -24); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(18, -18); ctx.lineTo(26, -38); ctx.lineTo(8, -24); ctx.fill();
+  ctx.fillStyle = "#4caf50";
+  ctx.beginPath(); ctx.arc(0, 0, 27, 0, Math.PI * 2); ctx.fill();
+  // arms waving
+  const a = Math.sin(t * 8) * 6;
+  ctx.strokeStyle = "#4caf50"; ctx.lineWidth = 7; ctx.lineCap = "round";
+  ctx.beginPath(); ctx.moveTo(-24, 4); ctx.lineTo(-38, -10 + a); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(24, 4); ctx.lineTo(38, -10 - a); ctx.stroke();
+  // eye
+  ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.arc(0, -6, 11, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = "#d32f2f"; ctx.beginPath(); ctx.arc(0, -6, 5, 0, Math.PI * 2); ctx.fill();
+  // mouth with teeth
+  ctx.fillStyle = "#1b0d0d";
+  ctx.beginPath(); ctx.ellipse(0, 13, 13, 6, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = "#fff";
+  for (const tx of [-8, -2, 4]) {
+    ctx.beginPath(); ctx.moveTo(tx, 8); ctx.lineTo(tx + 4, 8); ctx.lineTo(tx + 2, 13); ctx.fill();
+  }
+}
+
+function drawKid(t) {
+  // a trick-or-treater in a pumpkin costume with a candy bag
+  ctx.fillStyle = "#f4c7a1"; // face
+  ctx.beginPath(); ctx.arc(0, -20, 12, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = "#3a2a1a"; // hair
+  ctx.beginPath(); ctx.arc(0, -24, 12, Math.PI, 0); ctx.fill();
+  ctx.fillStyle = "#222"; // eyes + smile
+  ctx.beginPath(); ctx.arc(-4, -20, 1.8, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(4, -20, 1.8, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = "#222"; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.arc(0, -17, 4, 0.2, Math.PI - 0.2); ctx.stroke();
+  ctx.fillStyle = "#ff8c1a"; // pumpkin body costume
+  ctx.beginPath(); ctx.ellipse(0, 10, 18, 20, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = "#222";
+  ctx.beginPath(); ctx.moveTo(-8, 4); ctx.lineTo(-3, 4); ctx.lineTo(-5.5, 9); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(3, 4); ctx.lineTo(8, 4); ctx.lineTo(5.5, 9); ctx.fill();
+  // candy bag swinging
+  const sw = Math.sin(t * 5) * 3;
+  ctx.fillStyle = "#c62828";
+  ctx.fillRect(18 + sw, 6, 13, 15);
+  ctx.strokeStyle = "#c62828"; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.arc(24.5 + sw, 6, 5, Math.PI, 0); ctx.stroke();
+}
+
+const DRAW = { ghost: drawGhost, monster: drawMonster, kid: drawKid };
+
+// ===== Spawning targets =====
+function randomType() {
+  const r = Math.random();
+  if (r < 0.5) return "ghost";
+  if (r < 0.8) return "monster";
+  return "kid";
+}
+
+function spawnPopUp() {
+  // only use spots that are free right now
+  const free = spots.filter(s => !targets.some(t => t.spot === s));
+  if (free.length === 0) return;
+  const s = pick(free);
+  // windows are small, so draw targets there a little smaller
+  const scale = s.kind === "window" ? 0.7 : 0.9;
+  targets.push({
+    type: randomType(),
+    mode: "popup",
+    spot: s,
+    x: s.x,
+    y: s.kind === "window" ? s.y + 4 : s.y - 28,
+    size: scale,
+    age: 0,
+    life: rand(1.6, 2.6), // seconds before it vanishes
+  });
+}
+
+function spawnFloater() {
+  const fromLeft = Math.random() < 0.5;
+  const type = randomType();
+  targets.push({
+    type,
+    mode: "float",
+    x: fromLeft ? -50 : W + 50,
+    baseY: rand(70, 300),
+    y: 0,
+    vx: (fromLeft ? 1 : -1) * rand(90, 170),
+    size: 1,
+    age: 0,
+    life: rand(3.5, 6), // fades out after this, even mid-screen
+    phase: rand(0, 6),
+  });
+}
+
+let spawnTimer = 0.5;
+
+// ===== Update =====
+function update(dt) {
+  // effects (bursts) keep animating on every screen
+  for (const e of effects) e.age += dt;
+  effects = effects.filter(e => e.age < e.life);
+
+  // flash and shake fade away quickly
+  flash.time = Math.max(0, flash.time - dt);
+  shake = Math.max(0, shake - dt * 50);
+
+  if (state !== "play") return; // targets only move during play
+
+  // countdown
+  timeLeft -= dt;
+  if (timeLeft <= 0) {
+    timeLeft = 0;
+    targets = [];     // everyone runs away at sunrise
+    state = "end";
+    soundGameOver();
+    return;
+  }
+
+  spawnTimer -= dt;
+  if (spawnTimer <= 0 && targets.length < 7) {
+    if (Math.random() < 0.6) spawnPopUp(); else spawnFloater();
+    spawnTimer = rand(0.5, 1.1);
+  }
+
+  for (const t of targets) {
+    t.age += dt;
+    if (t.mode === "float") {
+      t.x += t.vx * dt;
+      t.y = t.baseY + Math.sin(t.age * 2.5 + t.phase) * 18;
+    }
+  }
+  // remove targets that ran out of time or floated off screen
+  targets = targets.filter(t => t.age < t.life && t.x > -80 && t.x < W + 80);
+}
+
+// How big/visible a target is right now (grows in, shrinks out)
+function appear(t) {
+  const inT = Math.min(1, t.age / 0.2);
+  const outT = Math.min(1, (t.life - t.age) / 0.25);
+  return Math.max(0, Math.min(inT, outT));
+}
+
+// ===== Shooting =====
+function hitTest(t, x, y, extra = 0) {
+  const r = 30 * t.size + extra;
+  const dx = x - t.x, dy = y - t.y;
+  return dx * dx + dy * dy <= r * r;
+}
+
+function burst(t) {
+  const colors = {
+    ghost: ["#ffffff", "#cfd8ff", "#a0b4ff"],
+    monster: ["#4caf50", "#9c27b0", "#c6ff00"],
+    kid: ["#ff8c1a", "#ffd54f", "#ff5252"],
+  }[t.type];
+  const parts = [];
+  for (let i = 0; i < 22; i++) {
+    const ang = rand(0, Math.PI * 2), spd = rand(80, 260);
+    parts.push({ vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd, r: rand(2, 5), c: pick(colors) });
+  }
+  effects.push({ x: t.x, y: t.y, age: 0, life: 0.5, parts, label: t.type === "kid" ? "-5 Oops!" : "+" + POINTS[t.type] });
+}
+
+function insideButton(b, x, y) {
+  return x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h;
+}
+
+// Pointer events work for both a mouse click and a finger tap
+canvas.addEventListener("pointerdown", (ev) => {
+  ev.preventDefault();
+  updateMouse(ev);
+  // fingers are less exact than a mouse, so taps get a slightly bigger hit area
+  const extra = ev.pointerType === "touch" ? 12 : 0;
+  startAudio();
+
+  if (state === "start") {
+    if (insideButton(startButton, mouse.x, mouse.y)) resetGame();
+    return;
+  }
+  if (state === "end") {
+    if (insideButton(againButton, mouse.x, mouse.y)) resetGame();
+    return;
+  }
+
+  soundShoot();
+
+  // check from the top-most (last drawn) target down, hit only one
+  for (let i = targets.length - 1; i >= 0; i--) {
+    const t = targets[i];
+    if (appear(t) > 0.3 && hitTest(t, mouse.x, mouse.y, extra)) {
+      burst(t);
+      soundHit(t.type);
+      hitFeedback(t.type);
+      targets.splice(i, 1);
+      score = Math.max(0, score + POINTS[t.type]); // never below 0
+      break;
+    }
+  }
+  // clicking empty sky does nothing
+});
+
+function updateMouse(ev) {
+  const rect = canvas.getBoundingClientRect();
+  mouse.x = (ev.clientX - rect.left) * (W / rect.width);
+  mouse.y = (ev.clientY - rect.top) * (H / rect.height);
+  mouse.inside = true;
+}
+canvas.addEventListener("pointermove", updateMouse);
+canvas.addEventListener("pointerleave", () => { mouse.inside = false; });
+
+// ===== Draw everything =====
+function drawTargets(time) {
+  for (const t of targets) {
+    const a = appear(t);
+    ctx.save();
+    ctx.translate(t.x, t.y);
+    if (t.mode === "popup") {
+      // pop-ups grow upward out of their spot
+      ctx.translate(0, (1 - a) * 25);
+      ctx.scale(t.size, t.size * a);
+    } else {
+      ctx.globalAlpha = a;
+      ctx.scale(t.size * (t.vx < 0 ? -1 : 1), t.size);
+    }
+    DRAW[t.type](time + t.x * 0.01);
+    ctx.restore();
+  }
+}
+
+function drawEffects() {
+  for (const e of effects) {
+    const p = e.age / e.life; // 0 to 1
+    // white flash ring
+    ctx.strokeStyle = `rgba(255,255,255,${1 - p})`;
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.arc(e.x, e.y, 10 + p * 50, 0, Math.PI * 2);
+    ctx.stroke();
+    // flying pieces
+    for (const pt of e.parts) {
+      ctx.globalAlpha = 1 - p;
+      ctx.fillStyle = pt.c;
+      ctx.beginPath();
+      ctx.arc(e.x + pt.vx * e.age, e.y + pt.vy * e.age + 200 * e.age * e.age, pt.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // small points pop-up that floats up
+    ctx.globalAlpha = 1 - p * p;
+    ctx.font = "bold 20px sans-serif";
+    ctx.textAlign = "center";
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = "rgba(0,0,0,0.8)";
+    ctx.strokeText(e.label, e.x, e.y - 30 - p * 30);
+    ctx.fillStyle = e.label.startsWith("-") ? "#ff5252" : "#ffe066";
+    ctx.fillText(e.label, e.x, e.y - 30 - p * 30);
+    ctx.globalAlpha = 1;
+  }
+}
+
+// ===== Score, timer and screens =====
+function drawHUD() {
+  ctx.fillStyle = "rgba(0,0,0,0.45)";
+  ctx.fillRect(0, 0, W, 48);
+  ctx.fillStyle = "#fff";
+  ctx.font = "bold 26px sans-serif";
+  ctx.textBaseline = "middle";
+  ctx.textAlign = "left";
+  ctx.fillText("Score: " + score, 20, 25);
+  ctx.textAlign = "right";
+  const secs = Math.ceil(timeLeft);
+  ctx.fillStyle = secs <= 10 ? "#ff6b6b" : "#fff";
+  ctx.fillText("Time: " + secs, W - 20, 25);
+  ctx.textBaseline = "alphabetic";
+}
+
+function drawButton(b) {
+  const hover = mouse.inside && insideButton(b, mouse.x, mouse.y);
+  ctx.fillStyle = hover ? "#ff9a2e" : "#e8711a";
+  ctx.beginPath();
+  ctx.roundRect(b.x, b.y, b.w, b.h, 14);
+  ctx.fill();
+  ctx.fillStyle = "#fff";
+  ctx.font = "bold 28px sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(b.label, b.x + b.w / 2, b.y + b.h / 2 + 1);
+  ctx.textBaseline = "alphabetic";
+}
+
+function drawPanel() {
+  ctx.fillStyle = "rgba(10,5,20,0.75)";
+  ctx.beginPath();
+  ctx.roundRect(W / 2 - 260, 130, 520, 320, 24);
+  ctx.fill();
+}
+
+function drawStartScreen() {
+  // a bigger panel just for the start screen
+  ctx.fillStyle = "rgba(10,5,20,0.8)";
+  ctx.beginPath();
+  ctx.roundRect(W / 2 - 300, 50, 600, 485, 24);
+  ctx.fill();
+  ctx.textAlign = "center";
+
+  // game name
+  ctx.fillStyle = "#ff8c1a";
+  ctx.font = "bold 76px sans-serif";
+  ctx.fillText("Kill It!", W / 2, 135);
+  ctx.fillStyle = "#fff";
+  ctx.font = "20px sans-serif";
+  ctx.fillText("Defend your house from ghosts and monsters until sunrise!", W / 2, 172);
+
+  // controls
+  ctx.fillStyle = "#ffd25a";
+  ctx.font = "bold 20px sans-serif";
+  ctx.fillText("How to play", W / 2, 215);
+  ctx.fillStyle = "#fff";
+  ctx.font = "18px sans-serif";
+  ctx.fillText("Move the mouse to aim. Click to shoot.", W / 2, 243);
+  ctx.fillText("You have 60 seconds. Missing is free!", W / 2, 268);
+
+  // the three targets with their points
+  const items = [
+    { type: "ghost", x: W / 2 - 170, label: "Ghost", pts: "+1", color: "#ffe066" },
+    { type: "monster", x: W / 2, label: "Monster", pts: "+3", color: "#ffe066" },
+    { type: "kid", x: W / 2 + 170, label: "Trick-or-treater", pts: "-5  Don't shoot!", color: "#ff5252" },
+  ];
+  for (const it of items) {
+    ctx.save();
+    ctx.translate(it.x, 335);
+    ctx.scale(0.9, 0.9);
+    DRAW[it.type](performance.now() / 1000);
+    ctx.restore();
+    ctx.textAlign = "center";
+    ctx.fillStyle = "#fff";
+    ctx.font = "16px sans-serif";
+    ctx.fillText(it.label, it.x, 398);
+    ctx.fillStyle = it.color;
+    ctx.font = "bold 18px sans-serif";
+    ctx.fillText(it.pts, it.x, 422);
+  }
+
+  drawButton(startButton);
+}
+
+function drawEndScreen() {
+  drawPanel();
+  ctx.textAlign = "center";
+  ctx.fillStyle = "#ffd25a";
+  ctx.font = "bold 48px sans-serif";
+  ctx.fillText("Sunrise!", W / 2, 205);
+  ctx.fillStyle = "#fff";
+  ctx.font = "26px sans-serif";
+  ctx.fillText("You survived", W / 2, 245);
+  ctx.font = "bold 40px sans-serif";
+  ctx.fillText("Final score: " + score, W / 2, 315);
+  drawButton(againButton);
+}
+
+function drawCrosshair() {
+  if (!mouse.inside) return;
+  const { x, y } = mouse;
+  ctx.strokeStyle = "#ff3b3b";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(x, y, 16, 0, Math.PI * 2);
+  ctx.moveTo(x - 26, y); ctx.lineTo(x - 8, y);
+  ctx.moveTo(x + 8, y); ctx.lineTo(x + 26, y);
+  ctx.moveTo(x, y - 26); ctx.lineTo(x, y - 8);
+  ctx.moveTo(x, y + 8); ctx.lineTo(x, y + 26);
+  ctx.stroke();
+  ctx.fillStyle = "#ff3b3b";
+  ctx.beginPath();
+  ctx.arc(x, y, 2, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+// ===== Game loop =====
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  const time = now / 1000;
+
+  update(dt);
+
+  // screen shake: move the whole picture a little in a random direction
+  ctx.save();
+  if (shake > 0) ctx.translate(rand(-shake, shake), rand(-shake, shake));
+
+  drawSky(time);
+  drawGround();
+  drawHouse();
+  drawTargets(time);
+  drawForeground();
+  drawEffects();
+  if (state === "play") drawHUD();
+  if (state === "start") drawStartScreen();
+  if (state === "end") drawEndScreen();
+  ctx.restore();
+
+  // quick flash over the whole screen when something is hit
+  if (flash.time > 0) {
+    ctx.fillStyle = `rgba(${flash.color},${(flash.time / 0.15) * 0.35})`;
+    ctx.fillRect(0, 0, W, H);
+  }
+
+  drawCrosshair(); // the crosshair never shakes, so aiming stays steady
+
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
