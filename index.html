@@ -103,7 +103,7 @@ const ROUND_TIME = 60;    // seconds in one round
 let state = "start";      // "start", "play" or "end"
 let score = 0;
 let timeLeft = ROUND_TIME;
-const POINTS = { ghost: 1, monster: 3, kid: -5, king: 10 };
+const POINTS = { ghost: 1, monster: 3, kid: -5 };
 
 // Buttons on the start and end screens (drawn on the canvas)
 const startButton = { x: W / 2 - 90, y: 448, w: 180, h: 60, label: "Start" };
@@ -115,7 +115,6 @@ function resetGame() {
   targets = [];
   effects = [];
   spawnTimer = 0.5;
-  kingTimer = rand(8, 15);
   state = "play";
 }
 
@@ -173,7 +172,7 @@ function soundHit(type) {
     tone("triangle", 330, 200, 0.25, 0.25, 0.18);
   } else {
     // happy "pop", higher for monsters
-    const base = type === "king" ? 880 : type === "monster" ? 660 : 520;
+    const base = type === "monster" ? 660 : 520;
     tone("sine", base, base * 2, 0.15, 0.3);
     tone("sine", base * 1.5, base * 3, 0.12, 0.2, 0.06);
   }
@@ -195,10 +194,6 @@ function hitFeedback(type) {
   } else {
     flash = { time: 0.15, color: "255,255,255" };
     shake = type === "monster" ? 9 : 6;
-  }
-  if (type === "king") {
-    flash = { time: 0.15, color: "255,215,0" }; // gold flash for the rare one
-    shake = 11;
   }
 }
 
@@ -467,46 +462,7 @@ function drawKid(t) {
   ctx.beginPath(); ctx.arc(24.5 + sw, 6, 5, Math.PI, 0); ctx.stroke();
 }
 
-function drawKing(t) {
-  // the rare golden King Ghost: a glowing gold ghost with a crown
-  ctx.save();
-  ctx.shadowColor = "#ffd700";
-  ctx.shadowBlur = 25 + Math.sin(t * 10) * 8;
-  const wob = Math.sin(t * 8) * 3;
-  ctx.fillStyle = "#ffd54f";
-  ctx.beginPath();
-  ctx.arc(0, -8, 24, Math.PI, 0);
-  ctx.lineTo(24, 22);
-  for (let i = 0; i < 4; i++) {
-    const x1 = 24 - i * 12 - 6, x2 = 24 - (i + 1) * 12;
-    ctx.quadraticCurveTo(x1, 30 + (i % 2 ? wob : -wob), x2, 22);
-  }
-  ctx.closePath();
-  ctx.fill();
-  ctx.restore();
-  // crown
-  ctx.fillStyle = "#ff9800";
-  ctx.beginPath();
-  ctx.moveTo(-16, -28); ctx.lineTo(-16, -44); ctx.lineTo(-8, -35); ctx.lineTo(0, -48);
-  ctx.lineTo(8, -35); ctx.lineTo(16, -44); ctx.lineTo(16, -28);
-  ctx.closePath();
-  ctx.fill();
-  ctx.fillStyle = "#e53935";
-  ctx.beginPath(); ctx.arc(0, -36, 3, 0, Math.PI * 2); ctx.fill();
-  // face
-  ctx.fillStyle = "#5d3a00";
-  ctx.beginPath(); ctx.ellipse(-8, -10, 4, 6, 0, 0, Math.PI * 2); ctx.fill();
-  ctx.beginPath(); ctx.ellipse(8, -10, 4, 6, 0, 0, Math.PI * 2); ctx.fill();
-  ctx.beginPath(); ctx.arc(0, 4, 6, 0, Math.PI); ctx.fill(); // grin
-  // sparkles around it
-  ctx.fillStyle = "#fff8c4";
-  for (let i = 0; i < 4; i++) {
-    const a = t * 3 + i * Math.PI / 2;
-    ctx.beginPath(); ctx.arc(Math.cos(a) * 36, Math.sin(a) * 30, 2.5, 0, Math.PI * 2); ctx.fill();
-  }
-}
-
-const DRAW = { ghost: drawGhost, monster: drawMonster, kid: drawKid, king: drawKing };
+const DRAW = { ghost: drawGhost, monster: drawMonster, kid: drawKid };
 
 // ===== Spawning targets =====
 function randomType() {
@@ -552,26 +508,7 @@ function spawnFloater() {
   });
 }
 
-// The King Ghost is rare: one shows up every 8 to 15 seconds,
-// zooms across fast and vanishes quickly
-function spawnKing() {
-  const fromLeft = Math.random() < 0.5;
-  targets.push({
-    type: "king",
-    mode: "float",
-    x: fromLeft ? -50 : W + 50,
-    baseY: rand(80, 260),
-    y: 0,
-    vx: (fromLeft ? 1 : -1) * rand(230, 300),
-    size: 1,
-    age: 0,
-    life: rand(2.5, 3.2),
-    phase: rand(0, 6),
-  });
-}
-
 let spawnTimer = 0.5;
-let kingTimer = rand(8, 15);
 
 // ===== Update =====
 function update(dt) {
@@ -599,11 +536,6 @@ function update(dt) {
   if (spawnTimer <= 0 && targets.length < 7) {
     if (Math.random() < 0.6) spawnPopUp(); else spawnFloater();
     spawnTimer = rand(0.5, 1.1);
-  }
-  kingTimer -= dt;
-  if (kingTimer <= 0) {
-    spawnKing();
-    kingTimer = rand(8, 15);
   }
 
   for (const t of targets) {
@@ -636,7 +568,6 @@ function burst(t) {
     ghost: ["#ffffff", "#cfd8ff", "#a0b4ff"],
     monster: ["#4caf50", "#9c27b0", "#c6ff00"],
     kid: ["#ff8c1a", "#ffd54f", "#ff5252"],
-    king: ["#ffd700", "#fff8c4", "#ff9800"],
   }[t.type];
   const parts = [];
   for (let i = 0; i < 22; i++) {
@@ -806,10 +737,9 @@ function drawStartScreen() {
 
   // the three targets with their points
   const items = [
-    { type: "ghost", x: W / 2 - 210, label: "Ghost", pts: "+1", color: "#ffe066" },
-    { type: "monster", x: W / 2 - 70, label: "Monster", pts: "+3", color: "#ffe066" },
-    { type: "king", x: W / 2 + 70, label: "King Ghost", pts: "+10  Rare!", color: "#ffd700" },
-    { type: "kid", x: W / 2 + 210, label: "Trick-or-treater", pts: "-5  Don't shoot!", color: "#ff5252" },
+    { type: "ghost", x: W / 2 - 170, label: "Ghost", pts: "+1", color: "#ffe066" },
+    { type: "monster", x: W / 2, label: "Monster", pts: "+3", color: "#ffe066" },
+    { type: "kid", x: W / 2 + 170, label: "Trick-or-treater", pts: "-5  Don't shoot!", color: "#ff5252" },
   ];
   for (const it of items) {
     ctx.save();
